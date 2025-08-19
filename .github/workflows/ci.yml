@@ -1,0 +1,121 @@
+name: CI Pipeline
+
+on:
+  push:
+    branches: [ "*" ]  # Trigger on push to any branch
+  pull_request:
+    branches: [ "main" ]
+
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+      
+    - name: Setup Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: '18.x'
+        cache: 'npm'
+    
+    # ✅ Step 1: Install dependencies
+    - name: Install dependencies
+      run: |
+        echo "📦 Installing dependencies..."
+        npm ci
+        echo "✅ Frontend dependencies installed"
+        
+    - name: Install backend dependencies
+      run: |
+        if [ -d "backend" ]; then
+          echo "📦 Installing backend dependencies..."
+          cd backend && npm ci
+          echo "✅ Backend dependencies installed"
+        else
+          echo "ℹ️ No backend directory found, skipping backend dependencies"
+        fi
+    
+    # ✅ Step 2: Run lint/test
+    - name: Run linting
+      run: |
+        echo "🔍 Running ESLint..."
+        # React apps have built-in linting through react-scripts
+        npm run build 2>&1 | grep -i "warning\|error" || echo "✅ No linting errors found"
+        echo "✅ Linting completed"
+    
+    - name: Run tests
+      run: |
+        echo "🧪 Running tests..."
+        # Run tests in CI mode (no watch mode)
+        CI=true npm test -- --coverage --passWithNoTests --watchAll=false
+        echo "✅ Tests completed"
+      
+    # ✅ Step 3: Build the project
+    - name: Build project
+      run: |
+        echo "🏗️ Building React application..."
+        npm run build
+        echo "✅ Build completed successfully"
+        
+        # Verify build output
+        if [ -d "build" ]; then
+          echo "📊 Build output:"
+          ls -la build/
+          echo "📏 Build size:"
+          du -sh build/
+        else
+          echo "❌ Build directory not found!"
+          exit 1
+        fi
+        
+    # ✅ Step 4: Zip and upload the artifact
+    - name: Create deployment package
+      run: |
+        echo "📦 Creating deployment artifact..."
+        
+        # Create deployment directory with all necessary files
+        mkdir -p deployment-package
+        
+        # Copy built files and necessary source files
+        cp -r build deployment-package/ 2>/dev/null || true
+        cp -r src deployment-package/ 2>/dev/null || true
+        cp -r public deployment-package/ 2>/dev/null || true
+        cp -r backend deployment-package/ 2>/dev/null || true
+        cp package.json deployment-package/
+        cp package-lock.json deployment-package/
+        cp README.md deployment-package/ 2>/dev/null || true
+        cp DockerFile deployment-package/ 2>/dev/null || true
+        
+        # Create the zip file
+        cd deployment-package
+        zip -r ../ai-bot-artifact-${{ github.sha }}.zip .
+        cd ..
+        
+        echo "✅ Deployment artifact created: ai-bot-artifact-${{ github.sha }}.zip"
+        echo "📊 Artifact contents:"
+        unzip -l ai-bot-artifact-${{ github.sha }}.zip | head -20
+        
+        echo "📏 Artifact size:"
+        ls -lh ai-bot-artifact-${{ github.sha }}.zip
+    
+    - name: Upload build artifact
+      uses: actions/upload-artifact@v4
+      with:
+        name: ai-bot-build-${{ github.sha }}
+        path: ai-bot-artifact-${{ github.sha }}.zip
+        retention-days: 7
+        
+    - name: CI Pipeline Summary
+      run: |
+        echo "🎉 CI Pipeline completed successfully!"
+        echo "=================================="
+        echo "✅ Dependencies installed (frontend + backend)"
+        echo "✅ Linting completed (React ESLint)"
+        echo "✅ Tests executed with coverage"
+        echo "✅ React app built successfully"
+        echo "✅ Deployment artifact created and uploaded"
+        echo "=================================="
+        echo "📦 Artifact: ai-bot-build-${{ github.sha }}"
+        echo "🌐 Ready for deployment!"

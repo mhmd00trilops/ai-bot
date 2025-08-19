@@ -1,0 +1,445 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Real-Time Transcription with Recording</title>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            max-width: 1200px;
+            margin: 0 auto;
+            padding: 20px;
+        }
+        
+        #recordBtn {
+            background-color: #4CAF50;
+            color: white;
+            padding: 15px 32px;
+            font-size: 16px;
+            border: none;
+            border-radius: 4px;
+            cursor: pointer;
+            margin-bottom: 20px;
+        }
+        
+        #recordBtn:disabled {
+            background-color: #cccccc;
+            cursor: not-allowed;
+        }
+        
+        #recordBtn.recording {
+            background-color: #f44336;
+        }
+        
+        .transcript-container {
+            display: flex;
+            gap: 20px;
+            margin-bottom: 20px;
+        }
+        
+        .transcript-box {
+            flex: 1;
+            background-color: #f5f5f5;
+            padding: 15px;
+            border-radius: 4px;
+            min-height: 200px;
+            white-space: pre-wrap;
+            border: 2px solid #ddd;
+        }
+        
+        .live-transcript {
+            border-color: #4CAF50;
+        }
+        
+        .openai-transcript {
+            border-color: #2196F3;
+        }
+        
+        .soap-notes {
+            border-color: #FF9800;
+        }
+        
+        .transcript-header {
+            font-weight: bold;
+            color: #333;
+            margin-bottom: 10px;
+            padding-bottom: 5px;
+            border-bottom: 1px solid #ccc;
+        }
+        
+        .live-transcript .transcript-header {
+            color: #4CAF50;
+        }
+        
+        .openai-transcript .transcript-header {
+            color: #2196F3;
+        }
+        
+        .soap-notes .transcript-header {
+            color: #FF9800;
+        }
+        
+        #recordings {
+            border: 1px solid #ddd;
+            padding: 15px;
+            border-radius: 4px;
+            margin-top: 20px;
+        }
+        
+        .recording-item {
+            margin: 10px 0;
+            padding: 10px;
+            background-color: #f9f9f9;
+            border-radius: 4px;
+        }
+        
+        .download-btn {
+            background-color: #008CBA;
+            color: white;
+            padding: 8px 16px;
+            font-size: 14px;
+            border: none;
+            border-radius: 4px;
+            cursor: pointer;
+            margin-left: 10px;
+        }
+        
+        .download-btn:hover {
+            background-color: #007B9A;
+        }
+        
+        audio {
+            width: 100%;
+            margin-top: 10px;
+        }
+        
+        @media (max-width: 768px) {
+            .transcript-container {
+                flex-direction: column;
+            }
+        }
+        
+        .loading {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            flex-direction: column;
+            color: #666;
+            font-style: italic;
+        }
+        
+        .spinner {
+            width: 40px;
+            height: 40px;
+            margin: 10px;
+            border: 4px solid #f3f3f3;
+            border-top: 4px solid #666;
+            border-radius: 50%;
+            animation: spin 1s linear infinite;
+        }
+        
+        @keyframes spin {
+            0% { transform: rotate(0deg); }
+            100% { transform: rotate(360deg); }
+        }
+        
+        .dots {
+            display: inline-block;
+            width: 60px;
+            text-align: left;
+        }
+        
+        .dots::after {
+            content: '';
+            animation: dots 1.5s infinite;
+        }
+        
+        @keyframes dots {
+            0%, 20% {
+                content: '';
+            }
+            40% {
+                content: '.';
+            }
+            60% {
+                content: '..';
+            }
+            80%, 100% {
+                content: '...';
+            }
+        }
+    </style>
+</head>
+<body>
+    <h1>Real-Time Transcription with Recording</h1>
+    <button id="recordBtn">Start Recording</button>
+    <div id="status"></div>
+    
+    <div class="transcript-container">
+        <div class="transcript-box live-transcript">
+            <div class="transcript-header">Live Transcript (AssemblyAI)</div>
+            <div id="liveTranscript"></div>
+        </div>
+        <div class="transcript-box openai-transcript">
+            <div class="transcript-header">Final Transcript (OpenAI Whisper)</div>
+            <div id="openaiTranscript"></div>
+        </div>
+        <div class="transcript-box soap-notes">
+            <div class="transcript-header">SOAP Notes</div>
+            <div id="soapNotes"></div>
+        </div>
+    </div>
+    
+    <div id="recordings">
+        <h3>Saved Recordings:</h3>
+        <div id="recordingsList"></div>
+    </div>
+
+    <script>
+        const recordBtn = document.getElementById("recordBtn");
+        const liveTranscriptDiv = document.getElementById("liveTranscript");
+        const openaiTranscriptDiv = document.getElementById("openaiTranscript");
+        const soapNotesDiv = document.getElementById("soapNotes");
+        const statusDiv = document.getElementById("status");
+        const recordingsList = document.getElementById("recordingsList");
+        
+        let mediaStream = null;
+        let audioContext = null;
+        let processor = null;
+        let ws = null;
+        let mediaRecorder = null;
+        let recordedChunks = [];
+
+        recordBtn.onclick = async () => {
+            if (recordBtn.textContent === "Start Recording") {
+                startRecording();
+            } else {
+                stopRecording();
+            }
+        };
+
+        async function startRecording() {
+            try {
+                // Open WebSocket to FastAPI
+                ws = new WebSocket("wss://weal-customer-chatbot-stage.up.railway.app/transcription/ws");
+                ws.binaryType = "arraybuffer";
+                
+                ws.onmessage = (event) => {
+                    if (event.data.startsWith("RECORDING_SAVED:")) {
+                        const filename = event.data.replace("RECORDING_SAVED:", "");
+                        addRecordingToList(filename);
+                        statusDiv.textContent = `Recording saved: ${filename}`;
+                    } else if (event.data.startsWith("LIVE_TRANSCRIPT:")) {
+                        const text = event.data.replace("LIVE_TRANSCRIPT:", "");
+                        liveTranscriptDiv.textContent += text + "\n";
+                    } else if (event.data.startsWith("OPENAI_TRANSCRIPT:")) {
+                        const text = event.data.replace("OPENAI_TRANSCRIPT:", "");
+                        openaiTranscriptDiv.innerHTML = text; // Remove loading animation
+                        openaiTranscriptDiv.classList.remove("loading");
+                    } else if (event.data.startsWith("SOAP_NOTES:")) {
+                        const notes = event.data.replace("SOAP_NOTES:", "");
+                        soapNotesDiv.innerHTML = notes; // Remove loading animation
+                        soapNotesDiv.classList.remove("loading");
+                    }
+                };
+
+                ws.onopen = async () => {
+                    recordBtn.textContent = "Stop Recording";
+                    recordBtn.classList.add("recording");
+                    
+                    // Clear previous content
+                    liveTranscriptDiv.textContent = "";
+                    openaiTranscriptDiv.textContent = "";
+                    soapNotesDiv.textContent = "";
+                    
+                    statusDiv.textContent = "Recording...";
+                    recordedChunks = []; // Reset recorded chunks
+
+                    // Start audio capture
+                    try {
+                        mediaStream = await navigator.mediaDevices.getUserMedia({ 
+                            audio: { 
+                                sampleRate: 16000, 
+                                channelCount: 1,
+                                echoCancellation: true,
+                                noiseSuppression: true
+                            }
+                        });
+
+                        // Setup MediaRecorder for client-side recording with format detection
+                        let mimeType;
+                        if (MediaRecorder.isTypeSupported('audio/webm;codecs=opus')) {
+                            mimeType = 'audio/webm;codecs=opus';
+                        } else if (MediaRecorder.isTypeSupported('audio/mp4')) {
+                            mimeType = 'audio/mp4';
+                        } else if (MediaRecorder.isTypeSupported('audio/wav')) {
+                            mimeType = 'audio/wav';
+                        } else {
+                            mimeType = ''; // Let browser choose
+                        }
+
+                        mediaRecorder = new MediaRecorder(mediaStream, {
+                            mimeType: mimeType
+                        });
+
+                        mediaRecorder.ondataavailable = (event) => {
+                            if (event.data.size > 0) {
+                                recordedChunks.push(event.data);
+                            }
+                        };
+
+                        mediaRecorder.onstop = () => {
+                            const blob = new Blob(recordedChunks, { type: mimeType });
+                            const url = URL.createObjectURL(blob);
+                            downloadClientRecording(url, blob, mimeType);
+                        };
+
+                        mediaRecorder.start();
+
+                        // Create Web Audio context for real-time streaming
+                        audioContext = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 16000 });
+                        const source = audioContext.createMediaStreamSource(mediaStream);
+                        processor = audioContext.createScriptProcessor(4096, 1, 1);
+                        source.connect(processor);
+                        processor.connect(audioContext.destination);
+
+                        processor.onaudioprocess = (e) => {
+                            const floatSamples = e.inputBuffer.getChannelData(0);
+                            // Convert Float32 [-1,1] to 16-bit PCM (little endian)
+                            const int16Buffer = new Int16Array(floatSamples.length);
+                            for (let i = 0; i < floatSamples.length; i++) {
+                                let s = Math.max(-1, Math.min(1, floatSamples[i]));
+                                int16Buffer[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
+                            }
+                            // Send raw PCM16 bytes for transcription
+                            if (ws.readyState === WebSocket.OPEN) {
+                                ws.send(int16Buffer.buffer);
+                            }
+                        };
+
+                    } catch (err) {
+                        console.error("Microphone access error:", err);
+                        statusDiv.textContent = "Error: Could not access microphone";
+                        resetUI();
+                    }
+                };
+
+                ws.onerror = (err) => {
+                    console.error("WebSocket error:", err);
+                    statusDiv.textContent = "WebSocket connection error";
+                };
+
+                ws.onclose = () => {
+                    console.log("WebSocket closed");
+                    statusDiv.textContent = "Connection closed";
+                };
+
+            } catch (error) {
+                console.error("Error starting recording:", error);
+                statusDiv.textContent = "Error starting recording";
+            }
+        }
+
+        function stopRecording() {
+            statusDiv.textContent = "Processing with OpenAI...";
+            
+            // Show loading animations for OpenAI transcript and SOAP notes
+            showLoadingAnimation(openaiTranscriptDiv, "Processing transcript with OpenAI Whisper");
+            showLoadingAnimation(soapNotesDiv, "Generating SOAP notes");
+            
+            // Stop client-side recording
+            if (mediaRecorder && mediaRecorder.state !== 'inactive') {
+                mediaRecorder.stop();
+            }
+            
+            // Stop audio capture and disconnect
+            if (processor) {
+                processor.disconnect();
+            }
+            if (audioContext) {
+                audioContext.close();
+            }
+            if (mediaStream) {
+                mediaStream.getTracks().forEach(track => track.stop());
+            }
+            
+            // Signal end-of-stream to backend
+            if (ws && ws.readyState === WebSocket.OPEN) {
+                ws.send("stop");
+            }
+            
+            resetUI();
+        }
+        
+        function showLoadingAnimation(element, message) {
+            element.classList.add("loading");
+            element.innerHTML = `
+                <div class="spinner"></div>
+                <div>${message}<span class="dots"></span></div>
+            `;
+        }
+
+        function resetUI() {
+            recordBtn.textContent = "Start Recording";
+            recordBtn.classList.remove("recording");
+        }
+
+        function addRecordingToList(filename) {
+            const recordingItem = document.createElement('div');
+            recordingItem.className = 'recording-item';
+            
+            const timestamp = new Date().toLocaleString();
+            recordingItem.innerHTML = `
+                <div>
+                    <strong>Server Recording:</strong> ${filename} 
+                    <button class="download-btn" onclick="downloadServerRecording('${filename}')">Download WAV</button>
+                </div>
+                <div>Recorded at: ${timestamp}</div>
+                <audio controls>
+                    <source src="/${filename}" type="audio/wav">
+                    Your browser does not support the audio element.
+                </audio>
+            `;
+            
+            recordingsList.appendChild(recordingItem);
+        }
+
+        function downloadServerRecording(filename) {
+            const link = document.createElement('a');
+            link.href = `/${filename}`;
+            link.download = filename.split('/').pop();
+            link.click();
+        }
+
+        function downloadClientRecording(url, blob, mimeType) {
+            const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
+            const extension = mimeType.includes('webm') ? 'webm' : 
+                             mimeType.includes('mp4') ? 'm4a' : 
+                             mimeType.includes('wav') ? 'wav' : 'audio';
+            const filename = `client_recording_${timestamp}.${extension}`;
+            
+            const recordingItem = document.createElement('div');
+            recordingItem.className = 'recording-item';
+            recordingItem.innerHTML = `
+                <div>
+                    <strong>Client Recording:</strong> ${filename}
+                    <button class="download-btn" onclick="downloadBlob('${url}', '${filename}')">Download ${extension.toUpperCase()}</button>
+                </div>
+                <div>Recorded at: ${new Date().toLocaleString()}</div>
+                <audio controls>
+                    <source src="${url}" type="${mimeType}">
+                    Your browser does not support the audio element.
+                </audio>
+            `;
+            
+            recordingsList.appendChild(recordingItem);
+        }
+
+        function downloadBlob(url, filename) {
+            const link = document.createElement('a');
+            link.href = url;
+            link.download = filename;
+            link.click();
+        }
+    </script>
+</body>
+</html>
